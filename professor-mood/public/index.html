@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Professor Mood Tracker</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 20px auto; padding: 0 16px; }
+    h1 { margin-bottom: 0; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 16px; }
+    form { display: grid; gap: 8px; background: #f7f7f7; padding: 12px; border-radius: 8px; }
+    input, select, textarea, button { padding: 8px; }
+    ul { list-style: none; padding: 0; }
+    li { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin: 8px 0; display: grid; gap: 8px; }
+    small { color: #555; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .muted { color: #777; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #eee; font-size: 12px; }
+  </style>
+  <!-- Firebase SDKs -->
+  <script type="module">
+    // --- Configure Firebase ---
+    // 1) Add your own config from Firebase console:
+    const firebaseConfig = {
+      apiKey: "YOUR_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      projectId: "YOUR_PROJECT",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    // Import Firebase SDKs (v9+)
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.1/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged, getIdToken } from "https://www.gstatic.com/firebasejs/10.13.1/firebase-auth.js";
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+
+    let ID_TOKEN = null;
+
+    async function apiFetch(path, options = {}) {
+      const headers = options.headers || {};
+      if (ID_TOKEN) headers["Authorization"] = `Bearer ${ID_TOKEN}`;
+      headers["Content-Type"] = "application/json";
+      const res = await fetch(path, { ...options, headers });
+      if (!res.ok) {
+        const msg = await res.text();
+        throw new Error(msg || res.statusText);
+      }
+      return res.json();
+    }
+
+    // UI helpers
+    const byId = (id) => document.getElementById(id);
+
+    // ------- Annoyances UI -------
+    async function loadAnnoyances() {
+      const course = byId("annoy-filter-course").value.trim();
+      const minIntensity = byId("annoy-filter-intensity").value;
+      const q = new URLSearchParams();
+      if (course) q.append("course", course);
+      if (minIntensity) q.append("minIntensity", minIntensity);
+      const data = await apiFetch(`/api/annoyances${q.toString() ? "?" + q.toString() : ""}`);
+      const list = byId("annoy-list");
+      list.innerHTML = "";
+      for (const a of data) {
+        const li = document.createElement("li");
+        li.innerHTML = `
+          <div><strong>${a.text}</strong> ${a.course ? `<span class="pill">${a.course}</span>` : ""}</div>
+          <div class="muted"><small>Intensity: ${a.intensity ?? "?"}</small></div>
+          <div class="controls">
+            <button data-id="${a.id}" class="annoy-edit">Edit</button>
+            <button data-id="${a.id}" class="annoy-del">Delete</button>
+          </div>
+        `;
+        list.appendChild(li);
+      }
+      list.querySelectorAll(".annoy-del").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          await apiFetch(`/api/annoyances/${btn.dataset.id}`, { method: "DELETE" });
+          loadAnnoyances();
+        });
+      });
+      list.querySelectorAll(".annoy-edit").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const text = prompt("New text?");
+          if (!text) return;
+          await apiFetch(`/api/annoyances/${btn.dataset.id}`, { method: "PATCH", body: JSON.stringify({ text }) });
+          loadAnnoyances();
+        });
+      });
+    }
+
+    byId("annoy-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = byId("annoy-text").value.trim();
+      const course = byId("annoy-course").value.trim();
+      const intensity = Number(byId("annoy-intensity").value);
+      if (!text) return alert("Write the annoying thing!");
+      await apiFetch("/api/annoyances", { method: "POST", body: JSON.stringify({ text, course, intensity }) });
+      e.target.reset();
+      loadAnnoyances();
+    });
+
+    byId("annoy-apply-filters").addEventListener("click", loadAnnoyances);
+
+    // ------- Homework UI -------
+    async function loadHomework() {
+      const status = byId("hw-filter-status").value;
+      const course = byId("hw-filter-course").value.trim();
+      const q = new URLSearchParams();
+      if (status) q.append("status", status);
+      if (course) q.append("course", course);
+      const data = await apiFetch(`/api/homework${q.toString() ? "?" + q.toString() : ""}`);
+      const list = byId("hw-list");
+      list.innerHTML = "";
+      for (const hw of data) {
+        const dueText = hw.dueDate?.toDate ? "(server timestamp)" : (hw.dueDate?._seconds
+          ? new Date(hw.dueDate._seconds * 1000).toLocaleString()
+          : "");
+        const li = document.createElement("li");
+        li.innerHTML = `
+          <div><strong>${hw.title}</strong> ${hw.course ? `<span class="pill">${hw.course}</span>` : ""}</div>
+          <div class="muted"><small>Status: ${hw.status || "todo"} ${dueText ? `• Due: ${dueText}` : ""}</small></div>
+          <div class="controls">
+            <button data-id="${hw.id}" class="hw-done">Mark done</button>
+            <button data-id="${hw.id}" class="hw-del">Delete</button>
+          </div>
+          ${hw.notes ? `<div><small>Notes: ${hw.notes}</small></div>` : ""}
+        `;
+        list.appendChild(li);
+      }
+      list.querySelectorAll(".hw-del").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          await apiFetch(`/api/homework/${btn.dataset.id}`, { method: "DELETE" });
+          loadHomework();
+        });
+      });
+      list.querySelectorAll(".hw-done").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          await apiFetch(`/api/homework/${btn.dataset.id}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) });
+          loadHomework();
+        });
+      });
+    }
+
+    byId("hw-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = byId("hw-title").value.trim();
+      const course = byId("hw-course").value.trim();
+      const dueDate = byId("hw-due").value; // ISO string from <input type="datetime-local">
+      const status = byId("hw-status").value;
+      const notes = byId("hw-notes").value.trim();
+      if (!title) return alert("Title required");
+      await apiFetch("/api/homework", { method: "POST", body: JSON.stringify({ title, course, dueDate, status, notes }) });
+      e.target.reset();
+      loadHomework();
+    });
+    byId("hw-apply-filters").addEventListener("click", loadHomework);
+
+    // ------- Auth + boot -------
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        ID_TOKEN = await getIdToken(user, true);
+        byId("auth-status").textContent = `Signed in (uid: ${user.uid.slice(0,6)}...)`;
+        await Promise.all([loadAnnoyances(), loadHomework()]);
+      } else {
+        byId("auth-status").textContent = "Signing in...";
+        await signInAnonymously(auth);
+      }
+    });
+  </script>
+</head>
+<body>
+  <h1>Professor Mood Tracker</h1>
+  <div class="muted" id="auth-status">Signing in...</div>
+
+  <div class="row">
+    <section>
+      <h2>Annoyances</h2>
+      <form id="annoy-form">
+        <input id="annoy-text" placeholder="What annoyed you?" required />
+        <input id="annoy-course" placeholder="Course (optional)" />
+        <label>Intensity:
+          <input id="annoy-intensity" type="number" min="1" max="5" value="3" />
+        </label>
+        <button type="submit">Add annoyance</button>
+      </form>
+
+      <div class="controls" style="margin-top:8px">
+        <input id="annoy-filter-course" placeholder="Filter by course" />
+        <label>Min intensity:
+          <input id="annoy-filter-intensity" type="number" min="1" max="5" />
+        </label>
+        <button id="annoy-apply-filters">Apply</button>
+      </div>
+
+      <ul id="annoy-list"></ul>
+    </section>
+
+    <section>
+      <h2>Homework</h2>
+      <form id="hw-form">
+        <input id="hw-title" placeholder="Homework title" required />
+        <input id="hw-course" placeholder="Course" />
+        <label>Due:
+          <input id="hw-due" type="datetime-local" />
+        </label>
+        <label>Status:
+          <select id="hw-status">
+            <option value="todo">todo</option>
+            <option value="doing">doing</option>
+            <option value="done">done</option>
+          </select>
+        </label>
+        <textarea id="hw-notes" placeholder="Notes (optional)"></textarea>
+        <button type="submit">Add homework</button>
+      </form>
+
+      <div class="controls" style="margin-top:8px">
+        <input id="hw-filter-course" placeholder="Filter by course" />
+        <label>Status:
+          <select id="hw-filter-status">
+            <option value="">(any)</option>
+            <option value="todo">todo</option>
+            <option value="doing">doing</option>
+            <option value="done">done</option>
+          </select>
+        </label>
+        <button id="hw-apply-filters">Apply</button>
+      </div>
+
+      <ul id="hw-list"></ul>
+    </section>
+  </div>
+</body>
+</html>
